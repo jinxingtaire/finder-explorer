@@ -902,23 +902,17 @@
         }
       }
 
+      /**
+       * 调用后端工具将文件或目录绝对路径写入系统剪贴板，并通过气泡提示结果。
+       * @param {string} targetPath 待复制的文件或目录绝对路径。
+       * @returns {Promise<void>} 气泡提示更新后解析。
+       */
       async function copyPath(targetPath) {
         try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(targetPath);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = targetPath;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-          }
+          await callServerTool('copy_to_clipboard', { text: targetPath });
           showToast('已复制文件路径');
-        } catch {
-          showToast('复制失败，当前环境限制剪贴板', true);
+        } catch (err) {
+          showToast(`复制失败：${err.message}`, true);
         }
       }
 

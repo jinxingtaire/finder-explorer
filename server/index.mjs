@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -13,10 +13,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 
-const APP_URI = 'ui://finder-explorer/app.html';
-const INLINE_URI = 'ui://finder-explorer/inline.html';
-const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-const SERVER_INFO = { name: 'finder-explorer', version: '1.0.0' };
+const APP_URI = 'ui://finder-explorer/app.html'; // 侧边栏与全局视图资源 URI
+const INLINE_URI = 'ui://finder-explorer/inline.html'; // 消息流内嵌卡片资源 URI
+const APP_MIME_TYPE = 'text/html;profile=mcp-app'; // MCP App HTML 资源 MIME 类型
+const SERVER_INFO = { name: 'finder-explorer', version: '1.1.0' }; // MCP 服务元信息
+const CLIPBOARD_TIMEOUT_MS = 5000; // 调用系统剪贴板命令（pbcopy）的最大等待时间，单位毫秒，范围 1000-30000
 
 function parseArgs(argv) {
   let dataDir = null;
@@ -615,6 +616,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'copy_to_clipboard',
+    title: '复制到系统剪贴板',
+    description: '调用 macOS `pbcopy` 将路径文本以 UTF-8 写入系统剪贴板，绕过隔离 iframe 剪贴板权限限制。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: {
+          type: 'string',
+          description: '待写入系统剪贴板的非空文本内容',
+        },
+      },
+      required: ['text'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
     name: 'update_browser_prefs',
     title: '保存面板偏好',
     description: '保存收藏路径、隐藏文件显示开关与双击文件夹行为。',
@@ -635,6 +656,59 @@ const TOOLS = [
   },
 ];
 
+/**
+ * 调用 macOS `pbcopy` 将文本按 UTF-8 编码写入系统剪贴板。
+ * @param {string} text 待写入剪贴板的非空字符串。
+ * @returns {Promise<void>} 写入完成且进程零码退出时解析。
+ * @throws {Error} 子进程启动失败、执行超时或非零退出时抛出异常。
+ */
+function writeSystemClipboard(text) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env, LANG: 'en_US.UTF-8', LC_CTYPE: 'UTF-8' };
+    delete env.LC_ALL;
+
+    const child = spawn('pbcopy', [], {
+      env,
+      stdio: ['pipe', 'ignore', 'pipe'],
+    });
+
+    let stderr = '';
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(new Error(`写入系统剪贴板超时（>${CLIPBOARD_TIMEOUT_MS}ms）`));
+    }, CLIPBOARD_TIMEOUT_MS);
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (err) => finish(err));
+    child.stdin.on('error', () => {});
+    child.on('close', (code) => {
+      if (code === 0) finish(null);
+      else finish(new Error(stderr.trim() || `pbcopy 退出码异常: ${code}`));
+    });
+
+    child.stdin.end(text, 'utf8');
+  });
+}
+
+/**
+ * 分发并执行 MCP 工具调用请求。
+ * @param {string} name 工具名称。
+ * @param {Record<string, unknown>} [args={}] 工具入参对象。
+ * @returns {Promise<{content: Array<{type: string, text: string}>, structuredContent?: Record<string, unknown>, isError?: boolean}>} MCP 工具执行结果。
+ * @throws {Error} 外部系统命令（如 `open` 或 `pbcopy`）执行失败时抛出异常。
+ */
 async function handleToolCall(name, args = {}) {
   if (name === 'show_files_inline') {
     const inlineData = buildInlineItems(args);
@@ -760,6 +834,26 @@ async function handleToolCall(name, args = {}) {
     return {
       content: [{ type: 'text', text: `已用系统默认方式打开：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'open' },
+    };
+  }
+
+  if (name === 'copy_to_clipboard') {
+    if (typeof args.text !== 'string' || args.text.length === 0) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: '待复制内容不能为空' }],
+      };
+    }
+    if (process.platform !== 'darwin') {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `当前系统 (${process.platform}) 不是 macOS，无法调用 pbcopy。` }],
+      };
+    }
+    await writeSystemClipboard(args.text);
+    return {
+      content: [{ type: 'text', text: '已复制到系统剪贴板' }],
+      structuredContent: { ok: true, action: 'copy' },
     };
   }
 

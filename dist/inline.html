@@ -398,23 +398,17 @@
         }
       }
 
-      async function copyText(text) {
+      /**
+       * 调用后端工具将文件或目录绝对路径写入系统剪贴板，并在底部状态栏展示结果。
+       * @param {string} targetPath 待复制的文件或目录绝对路径。
+       * @returns {Promise<void>} 状态提示更新后解析。
+       */
+      async function copyText(targetPath) {
         try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-          }
+          await callServerTool('copy_to_clipboard', { text: targetPath });
           showStatus('已复制文件路径');
-        } catch {
-          showStatus('复制失败', true);
+        } catch (err) {
+          showStatus(`复制失败：${err.message}`, true);
         }
       }
 
