@@ -261,10 +261,10 @@
     <div class="header">
       <div class="title-wrap">
         <span class="title" id="title">产出文件列表</span>
-        <span class="hint-badge">双击弹出访达</span>
+        <span class="hint-badge">双击定位</span>
       </div>
       <div class="header-actions">
-        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">在访达打开目录</button>
+        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">打开所在目录</button>
       </div>
     </div>
     <div class="list" id="list">
@@ -285,6 +285,29 @@
 
       let rpcId = 1;
       const pending = new Map();
+
+      function getBaseName(p) {
+        return String(p || '').split(/[\\/]+/).filter(Boolean).pop() || String(p || '');
+      }
+
+      function samePath(a, b) {
+        if (!a || !b) return false;
+        const normalize = p => state.platform === 'win32'
+          ? p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+          : p.replace(/\/+$/, '');
+        return normalize(a) === normalize(b);
+      }
+
+      function applyPlatform(sc = {}) {
+        const agent = navigator.platform || navigator.userAgent || '';
+        state.platform = sc.platform || state.platform || (/win/i.test(agent) ? 'win32' : /mac/i.test(agent) ? 'darwin' : 'linux');
+        const win = state.platform === 'win32';
+        const mac = state.platform === 'darwin';
+        state.fileManagerName = sc.fileManagerName || (win ? '资源管理器' : mac ? '访达' : '文件管理器');
+        state.revealCommandHint = sc.revealCommandHint || (win ? 'explorer /select' : mac ? 'open -R' : 'xdg-open');
+        state.pathSep = sc.pathSep || (win ? '\\' : '/');
+        document.querySelector('.hint-badge').textContent = '双击在' + state.fileManagerName + '定位';
+      }
 
       function applyTheme(theme) {
         if (theme === 'dark' || theme === 'light') {
@@ -364,10 +387,12 @@
       function getIcon(item) {
         if (item.isDirectory) return '📁';
         const ext = (item.ext || '').toLowerCase();
-        if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
+        if (['.md', '.mdx', '.txt', '.rtf', '.docx', '.xlsx', '.pptx'].includes(ext)) return '📝';
         if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico'].includes(ext)) return '🖼️';
-        if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.swift', '.sh'].includes(ext)) return '💻';
+        if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.swift', '.sh', '.ps1', '.bat', '.cmd'].includes(ext)) return '💻';
         if (['.json', '.yaml', '.yml', '.toml', '.xml'].includes(ext)) return '⚙️';
+        if (['.zip', '.7z', '.rar'].includes(ext)) return '📦';
+        if (['.exe', '.msi'].includes(ext)) return '🖥️';
         if (['.pdf'].includes(ext)) return '📕';
         if (['.html', '.css', '.scss'].includes(ext)) return '🌐';
         return '📄';
@@ -376,22 +401,22 @@
       async function reveal(targetPath, rowEl) {
         try {
           await callServerTool('reveal_in_finder', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
-          showStatus(`已在访达中定位：${name}`);
+          const name = getBaseName(targetPath);
+          showStatus(`已在${state.fileManagerName}中定位：${name}`);
           if (rowEl) {
             rowEl.classList.remove('flash');
             void rowEl.offsetWidth;
             rowEl.classList.add('flash');
           }
         } catch (err) {
-          showStatus(`无法打开访达：${err.message}`, true);
+          showStatus(`无法打开${state.fileManagerName}：${err.message}`, true);
         }
       }
 
       async function openDefault(targetPath) {
         try {
           await callServerTool('open_in_system', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
+          const name = getBaseName(targetPath);
           showStatus(`已用默认程序打开：${name}`);
         } catch (err) {
           showStatus(`打开失败：${err.message}`, true);
@@ -400,17 +425,26 @@
 
       async function copyText(text) {
         try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(text);
-          } else {
+          let copied = false;
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(text);
+              copied = true;
+            }
+          } catch {
+            // An embedded frame can expose the API but deny writes.
+          }
+          if (!copied) {
             const ta = document.createElement('textarea');
             ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
+            ta.style.cssText = 'position:fixed;opacity:0';
             document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
+            try {
+              ta.select();
+              if (!document.execCommand('copy')) throw new Error('复制失败');
+            } finally {
+              ta.remove();
+            }
           }
           showStatus('已复制文件路径');
         } catch {
@@ -447,8 +481,8 @@
         const frag = document.createDocumentFragment();
         for (const item of state.items) {
           const row = document.createElement('div');
-          row.className = 'row' + (state.selectedPath === item.path ? ' selected' : '');
-          row.title = `${item.path}\n双击在访达中定位显示`;
+          row.className = 'row' + (samePath(state.selectedPath, item.path) ? ' selected' : '');
+          row.title = `${item.path}\n双击在${state.fileManagerName}中定位显示`;
 
           const icon = document.createElement('div');
           icon.className = 'icon';
@@ -492,8 +526,8 @@
           const btnFinder = document.createElement('button');
           btnFinder.type = 'button';
           btnFinder.className = 'mini-btn finder';
-          btnFinder.textContent = '访达';
-          btnFinder.title = '在访达中定位显示 (open -R)';
+          btnFinder.textContent = '定位';
+          btnFinder.title = `在${state.fileManagerName}中定位显示 (${state.revealCommandHint})`;
           btnFinder.addEventListener('click', (e) => {
             e.stopPropagation();
             reveal(item.path, row);
@@ -547,7 +581,7 @@
       }
 
       elBtnDir.addEventListener('click', () => {
-        if (state.sourceDir) reveal(state.sourceDir);
+        if (state.sourceDir) openDefault(state.sourceDir);
       });
 
       window.addEventListener('message', (event) => {
@@ -579,6 +613,7 @@
           state.receivedInitial = true;
           const sc = msg.params && msg.params.structuredContent;
           if (sc && typeof sc === 'object') {
+            applyPlatform(sc);
             state.title = sc.title || '产出文件列表';
             state.sourceDir = sc.sourceDir || null;
             state.items = Array.isArray(sc.items) ? sc.items : [];
@@ -595,7 +630,7 @@
         try {
           const initRes = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Inline Card', version: '1.0.0' },
+            appInfo: { name: 'Finder Inline Card', version: '1.2.0' },
             appCapabilities: {},
           });
           if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
@@ -607,6 +642,7 @@
                 .then((res) => {
                   const sc = res && res.structuredContent;
                   if (sc) {
+                    applyPlatform(sc);
                     state.title = sc.title || '产出文件列表';
                     state.sourceDir = sc.sourceDir || null;
                     state.items = Array.isArray(sc.items) ? sc.items : [];
@@ -614,15 +650,16 @@
                   }
                 })
                 .catch((err) => {
-                  elList.innerHTML = `<div class="empty">加载失败：${err.message}</div>`;
+                  elList.textContent = `加载失败：${err.message}`;
                 });
             }
           }, 250);
         } catch (err) {
-          elList.innerHTML = `<div class="empty">连接失败：${err.message}</div>`;
+          elList.textContent = `连接失败：${err.message}`;
         }
       }
 
+      applyPlatform();
       connect();
     })();
   </script>

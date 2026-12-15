@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Finder 浏览器</title>
+  <title>文件浏览器</title>
   <style>
     :root {
       --bg-primary: var(--color-background-primary, #ffffff);
@@ -549,7 +549,7 @@
         <button class="tab-btn" id="tab-artifacts" type="button">最近产出</button>
       </div>
       <div class="header-actions">
-        <button class="pill-btn primary" id="btn-reveal-current" type="button" title="在 macOS 访达中显示当前目录">访达打开当前</button>
+        <button class="pill-btn primary" id="btn-reveal-current" type="button" title="打开当前目录">打开当前目录</button>
         <button class="icon-btn" id="btn-refresh" type="button" title="刷新列表">↻</button>
         <button class="icon-btn" id="btn-prefs" type="button" title="偏好设置">⚙</button>
       </div>
@@ -566,7 +566,7 @@
         双击文件夹：
         <select class="select-sort" id="sel-folder-dbl">
           <option value="enter">进入目录</option>
-          <option value="reveal">在访达定位</option>
+          <option value="reveal">在文件管理器定位</option>
         </select>
       </label>
       <label class="prefs-label" id="wrap-internal" style="display:none;">
@@ -580,7 +580,7 @@
         <button class="icon-btn" id="btn-up" type="button" title="返回上级目录">↑</button>
         <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
         <input class="path-input" id="path-input" type="text" style="display:none;" placeholder="输入路径后回车，例如 ~/Projects/反重力" />
-        <button class="icon-btn" id="btn-edit-path" type="button" title="手动输入路径 (Cmd/Ctrl+L)">✎</button>
+        <button class="icon-btn" id="btn-edit-path" type="button" title="手动输入路径 (Ctrl+L)">✎</button>
         <button class="icon-btn" id="btn-pin" type="button" title="收藏/取消收藏当前目录">☆</button>
       </div>
       <div class="filter-row">
@@ -598,12 +598,12 @@
     </div>
 
     <div class="hint-strip">
-      <span id="hint-text">提示：双击任意文件即可弹出访达（open -R）并高亮选中</span>
+      <span id="hint-text">双击文件即可定位</span>
       <span id="count-text">0 项</span>
     </div>
 
     <div class="list-container" id="list-container" tabindex="0">
-      <div class="empty-state">正在连接 Finder 浏览器服务...</div>
+      <div class="empty-state">正在连接 文件浏览器服务...</div>
     </div>
   </div>
 
@@ -636,6 +636,33 @@
 
       let rpcId = 1;
       const pendingRequests = new Map();
+
+      function getBaseName(p) {
+        return String(p || '').split(/[\\/]+/).filter(Boolean).pop() || String(p || '');
+      }
+
+      function samePath(a, b) {
+        if (!a || !b) return false;
+        const normalize = p => state.platform === 'win32'
+          ? p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+          : p.replace(/\/+$/, '');
+        return normalize(a) === normalize(b);
+      }
+
+      function applyPlatform(sc = {}) {
+        const agent = navigator.platform || navigator.userAgent || '';
+        state.platform = sc.platform || state.platform || (/win/i.test(agent) ? 'win32' : /mac/i.test(agent) ? 'darwin' : 'linux');
+        const win = state.platform === 'win32';
+        const mac = state.platform === 'darwin';
+        state.fileManagerName = sc.fileManagerName || (win ? '资源管理器' : mac ? '访达' : '文件管理器');
+        state.revealCommandHint = sc.revealCommandHint || (win ? 'explorer /select' : mac ? 'open -R' : 'xdg-open');
+        state.pathSep = sc.pathSep || (win ? '\\' : '/');
+        el.btnRevealCurrent.textContent = state.fileManagerName + '打开';
+        el.btnRevealCurrent.title = '在' + state.fileManagerName + '中打开当前目录';
+        el.selFolderDbl.querySelector('[value="reveal"]').textContent = '在' + state.fileManagerName + '定位';
+        el.btnEditPath.title = '手动输入路径 (' + (mac ? 'Cmd+L' : 'Ctrl+L') + ')';
+        el.pathInput.placeholder = win ? '输入路径后回车，例如 C:\\Projects' : '输入路径后回车，例如 ~/Projects';
+      }
 
       function applyTheme(theme) {
         if (theme === 'dark' || theme === 'light') {
@@ -813,12 +840,13 @@
       function getIcon(item) {
         if (item.isDirectory) return '📁';
         const ext = (item.ext || '').toLowerCase();
-        if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
+        if (['.md', '.mdx', '.txt', '.rtf', '.docx', '.xlsx', '.pptx'].includes(ext)) return '📝';
         if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico'].includes(ext)) return '🖼️';
-        if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.swift', '.sh'].includes(ext)) return '💻';
+        if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.swift', '.sh', '.ps1', '.bat', '.cmd'].includes(ext)) return '💻';
         if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env'].includes(ext)) return '⚙️';
+        if (['.exe', '.msi'].includes(ext)) return '🖥️';
         if (['.pdf'].includes(ext)) return '📕';
-        if (['.zip', '.tar', '.gz', '.dmg', '.pkg'].includes(ext)) return '📦';
+        if (['.zip', '.7z', '.rar', '.tar', '.gz', '.dmg', '.pkg'].includes(ext)) return '📦';
         if (['.mp4', '.mov', '.webm', '.mp3', '.wav'].includes(ext)) return '🎬';
         if (['.html', '.css', '.scss'].includes(ext)) return '🌐';
         return '📄';
@@ -826,6 +854,7 @@
 
       function handleStructuredPayload(sc) {
         if (!sc || typeof sc !== 'object') return;
+        applyPlatform(sc);
         if (sc.mode) state.mode = sc.mode;
         if (Array.isArray(sc.roots)) state.roots = sc.roots;
         if (sc.prefs) {
@@ -880,22 +909,22 @@
       async function revealInFinder(targetPath, rowEl) {
         try {
           await callServerTool('reveal_in_finder', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
-          showToast(`已在访达中定位：${name}`);
+          const name = getBaseName(targetPath);
+          showToast(`已在${state.fileManagerName}中定位：${name}`);
           if (rowEl) {
             rowEl.classList.remove('flash');
             void rowEl.offsetWidth;
             rowEl.classList.add('flash');
           }
         } catch (err) {
-          showToast(`无法在访达打开：${err.message}`, true);
+          showToast(`无法在${state.fileManagerName}中定位：${err.message}`, true);
         }
       }
 
       async function openInSystem(targetPath) {
         try {
           await callServerTool('open_in_system', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
+          const name = getBaseName(targetPath);
           showToast(`已打开：${name}`);
         } catch (err) {
           showToast(`打开失败：${err.message}`, true);
@@ -904,17 +933,26 @@
 
       async function copyPath(targetPath) {
         try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(targetPath);
-          } else {
+          let copied = false;
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(targetPath);
+              copied = true;
+            }
+          } catch {
+            // An embedded frame can expose the API but deny writes.
+          }
+          if (!copied) {
             const ta = document.createElement('textarea');
             ta.value = targetPath;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
+            ta.style.cssText = 'position:fixed;opacity:0';
             document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
+            try {
+              ta.select();
+              if (!document.execCommand('copy')) throw new Error('复制失败');
+            } finally {
+              ta.remove();
+            }
           }
           showToast('已复制文件路径');
         } catch {
@@ -930,9 +968,11 @@
         el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
         el.btnRevealCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
         el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
+        const manager = state.fileManagerName;
+        const brain = state.platform === 'win32' ? '%USERPROFILE%\\.gemini\\antigravity\\brain' : '~/.gemini/antigravity/brain';
         el.hintText.textContent = isDirMode
-          ? '提示：双击文件在访达高亮显示；双击文件夹' + (state.prefs.folderDoubleClick === 'reveal' ? '在访达定位' : '进入目录')
-          : '提示：已自动扫描 ~/.gemini/antigravity/brain，双击任意产物在访达中定位';
+          ? `双击文件在${manager}中定位，双击文件夹` + (state.prefs.folderDoubleClick === 'reveal' ? `在${manager}定位` : '进入目录')
+          : `已扫描 ${brain}，双击产物在${manager}中定位`;
       }
 
       function renderRoots() {
@@ -940,7 +980,7 @@
         for (const root of state.roots) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'root-chip' + (state.mode === 'directory' && state.currentPath === root.path ? ' active' : '');
+          btn.className = 'root-chip' + (state.mode === 'directory' && samePath(state.currentPath, root.path) ? ' active' : '');
           btn.title = root.path;
 
           const labelSpan = document.createElement('span');
@@ -965,7 +1005,7 @@
 
       function renderBreadcrumbs() {
         el.btnUp.disabled = !state.parentPath;
-        const isPinned = state.prefs.pinnedPaths && state.prefs.pinnedPaths.includes(state.currentPath);
+        const isPinned = state.prefs.pinnedPaths && state.prefs.pinnedPaths.some(p => samePath(p, state.currentPath));
         el.btnPin.textContent = isPinned ? '★' : '☆';
         el.btnPin.classList.toggle('active', isPinned);
 
@@ -984,13 +1024,13 @@
           if (idx > 0) {
             const sep = document.createElement('span');
             sep.className = 'crumb-sep';
-            sep.textContent = '/';
+            sep.textContent = state.pathSep;
             el.breadcrumbs.appendChild(sep);
           }
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'crumb-btn' + (idx === state.breadcrumbs.length - 1 ? ' last' : '');
-          btn.textContent = crumb.name === '/' ? 'Macintosh HD' : crumb.name;
+          btn.textContent = state.platform === 'darwin' && crumb.name === '/' ? 'Macintosh HD' : crumb.name;
           btn.title = crumb.path;
           btn.addEventListener('click', () => loadDirectory(crumb.path));
           el.breadcrumbs.appendChild(btn);
@@ -1006,8 +1046,8 @@
         const btnFinder = document.createElement('button');
         btnFinder.type = 'button';
         btnFinder.className = 'mini-btn finder';
-        btnFinder.textContent = '访达';
-        btnFinder.title = '在 macOS 访达中定位显示 (open -R)';
+        btnFinder.textContent = '定位';
+        btnFinder.title = `在${state.fileManagerName}中定位显示 (${state.revealCommandHint})`;
         btnFinder.addEventListener('click', (e) => {
           e.stopPropagation();
           revealInFinder(item.path, btnFinder.closest('.file-row'));
@@ -1073,7 +1113,7 @@
           const row = document.createElement('div');
           row.className = 'file-row'
             + (item.isDirectory ? ' is-dir' : '')
-            + (state.selectedPath === item.path ? ' selected' : '');
+            + (samePath(state.selectedPath, item.path) ? ' selected' : '');
           row.dataset.path = item.path;
           row.title = item.path;
 
@@ -1191,7 +1231,7 @@
 
       el.btnRevealCurrent.addEventListener('click', () => {
         if (state.currentPath) {
-          revealInFinder(state.currentPath);
+          openInSystem(state.currentPath);
         }
       });
 
@@ -1263,7 +1303,7 @@
 
       el.btnPin.addEventListener('click', async () => {
         if (!state.currentPath) return;
-        const isPinned = state.prefs.pinnedPaths && state.prefs.pinnedPaths.includes(state.currentPath);
+        const isPinned = state.prefs.pinnedPaths && state.prefs.pinnedPaths.some(p => samePath(p, state.currentPath));
         try {
           const res = await callServerTool('update_browser_prefs', isPinned
             ? { unpinPath: state.currentPath }
@@ -1331,7 +1371,7 @@
         try {
           const initResult = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Explorer', version: '1.0.0' },
+            appInfo: { name: 'Finder Explorer', version: '1.2.0' },
             appCapabilities: {},
           });
           if (initResult && initResult.hostContext) {
@@ -1358,6 +1398,7 @@
         }
       }
 
+      applyPlatform();
       connect();
     })();
   </script>
