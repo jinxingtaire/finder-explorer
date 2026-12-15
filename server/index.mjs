@@ -3,11 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { revealInFileManager, openInDefaultApp } from './system.mjs';
 import { fileURLToPath } from 'node:url';
 
-const execFileAsync = promisify(execFile);
+function getPlatformMeta() {
+  const platform = process.platform;
+  const [fileManagerName, revealCommandHint] = platform === 'win32'
+    ? ['资源管理器', 'explorer /select']
+    : platform === 'darwin' ? ['访达', 'open -R'] : ['文件管理器', 'xdg-open'];
+  return { platform, fileManagerName, revealCommandHint, pathSep: path.sep };
+}
+
+const meta = getPlatformMeta();
+const isWindows = meta.platform === 'win32';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,7 +24,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, '..');
 const APP_URI = 'ui://finder-explorer/app.html';
 const INLINE_URI = 'ui://finder-explorer/inline.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-const SERVER_INFO = { name: 'finder-explorer', version: '1.0.0' };
+const SERVER_INFO = { name: 'finder-explorer', version: '1.2.0' };
 
 function parseArgs(argv) {
   let dataDir = null;
@@ -73,17 +81,26 @@ let appState = loadState();
 function expandPath(inputPath) {
   if (!inputPath || typeof inputPath !== 'string') return '';
   let trimmed = inputPath.trim();
-  if (trimmed.startsWith('file://')) {
-    try {
-      trimmed = decodeURIComponent(new URL(trimmed).pathname);
-    } catch {
-      trimmed = trimmed.slice('file://'.length);
-    }
+  if (/^(['"])[\s\S]*\1$/.test(trimmed)) trimmed = trimmed.slice(1, -1);
+  if (!trimmed) return '';
+  if (/^file:\/\//i.test(trimmed)) trimmed = fileURLToPath(trimmed);
+  if (trimmed === '~' || /^~[\\/]/.test(trimmed)) {
+    trimmed = path.join(os.homedir(), trimmed.slice(2));
   }
-  const home = os.homedir();
-  if (trimmed === '~') return home;
-  if (trimmed.startsWith('~/')) return path.join(home, trimmed.slice(2));
+  if (isWindows && /^[a-z]:$/i.test(trimmed)) trimmed += '\\';
   return path.resolve(trimmed);
+}
+
+function pathKey(p) {
+  const resolved = path.resolve(p);
+  return isWindows ? resolved.toLowerCase() : resolved;
+}
+
+function isUsefulCwd(cwd) {
+  if (!cwd || [path.parse(cwd).root, PLUGIN_ROOT, os.homedir()].some(p => pathKey(p) === pathKey(cwd))) return false;
+  if (!isWindows) return true;
+  const windows = pathKey(process.env.SystemRoot || 'C:\\Windows');
+  return pathKey(cwd) !== windows && !pathKey(cwd).startsWith(windows + path.sep);
 }
 
 function getAppDataDir() {
@@ -119,19 +136,15 @@ function getQuickRoots() {
   const pushRoot = (label, rawPath, category, badge) => {
     if (!rawPath) return;
     const resolved = expandPath(rawPath);
-    if (seen.has(resolved) || !isDirectoryPath(resolved)) return;
-    seen.add(resolved);
+    const key = pathKey(resolved);
+    if (seen.has(key) || !isDirectoryPath(resolved)) return;
+    seen.add(key);
     roots.push({ label, path: resolved, category, badge: badge || null });
   };
 
   const cwd = process.cwd();
-  const isUsefulCwd =
-    cwd &&
-    cwd !== '/' &&
-    cwd !== PLUGIN_ROOT &&
-    cwd !== home;
-
-  if (isUsefulCwd) {
+  pushRoot('反重力默认项目 (scratch)', path.join(getAppDataDir(), 'scratch'), 'workspace', '项目');
+  if (isUsefulCwd(cwd)) {
     pushRoot(path.basename(cwd) || '当前工作区', cwd, 'workspace', '工作区');
   }
 
@@ -174,25 +187,39 @@ function getQuickRoots() {
     pushRoot(path.basename(p) || p, p, 'pinned', '收藏');
   }
 
-  pushRoot('桌面 (Desktop)', path.join(home, 'Desktop'), 'system');
+  function userFolder(name) {
+    const local = path.join(home, name);
+    return isWindows && !isDirectoryPath(local) ? path.join(home, 'OneDrive', name) : local;
+  }
+
+  pushRoot('桌面 (Desktop)', userFolder('Desktop'), 'system');
   pushRoot('下载 (Downloads)', path.join(home, 'Downloads'), 'system');
-  pushRoot('文稿 (Documents)', path.join(home, 'Documents'), 'system');
+  pushRoot('文稿 (Documents)', userFolder('Documents'), 'system');
   pushRoot('主目录 (~)', home, 'system');
 
+  if (isWindows) {
+    for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+      pushRoot(`本地磁盘 (${letter}:)`, letter + ':\\', 'drive', '磁盘');
+    }
+  }
   return roots;
 }
 
 function resolveDefaultPath(requestedPath) {
   if (requestedPath) {
     const resolved = expandPath(requestedPath);
-    if (isDirectoryPath(resolved)) return resolved;
-    if (pathExists(resolved)) return path.dirname(resolved);
+    try {
+      return fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved);
+    } catch (err) {
+      if (err.code === 'ENOENT') throw new Error(`文件或目录不存在：${requestedPath}`);
+      throw directoryError(err, resolved);
+    }
   }
   if (appState.lastPath && isDirectoryPath(appState.lastPath)) {
     return appState.lastPath;
   }
   const cwd = process.cwd();
-  if (cwd && cwd !== '/' && cwd !== PLUGIN_ROOT) {
+  if (isUsefulCwd(cwd)) {
     return cwd;
   }
   const brain = getBrainDir();
@@ -205,12 +232,32 @@ function buildBreadcrumbs(dirPath) {
   let current = path.resolve(dirPath);
   while (true) {
     const parent = path.dirname(current);
-    const name = current === '/' ? '/' : path.basename(current);
+    const isRoot = parent === current;
+    const name = isRoot ? current : path.basename(current);
     parts.unshift({ name, path: current });
-    if (parent === current) break;
+    if (isRoot) break;
     current = parent;
   }
   return parts;
+}
+
+const hiddenNames = new Set([
+  'desktop.ini', 'thumbs.db', '$recycle.bin', 'system volume information',
+  'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log.tmp',
+]);
+
+function directoryError(err, dir) {
+  return ['EACCES', 'EPERM'].includes(err.code)
+    ? new Error(`没有权限读取目录：${dir}，请检查访问权限或选择其他目录。`)
+    : err;
+}
+
+function readDir(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    throw directoryError(err, dir);
+  }
 }
 
 function readDirectoryEntries(dirPath, options = {}) {
@@ -223,12 +270,12 @@ function readDirectoryEntries(dirPath, options = {}) {
   } = options;
 
   const resolvedDir = path.resolve(dirPath);
-  const dirents = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  const dirents = readDir(resolvedDir);
   const normalizedQuery = query.trim().toLowerCase();
   const entries = [];
 
   for (const dirent of dirents) {
-    if (!showHidden && dirent.name.startsWith('.')) {
+    if (!showHidden && (dirent.name.startsWith('.') || (isWindows && hiddenNames.has(dirent.name.toLowerCase())))) {
       continue;
     }
     if (normalizedQuery && !dirent.name.toLowerCase().includes(normalizedQuery)) {
@@ -308,8 +355,7 @@ function collectRecentArtifacts({ includeInternal = false, query = '', limit = 1
   }
 
   const normalizedQuery = query.trim().toLowerCase();
-  const convDirs = fs
-    .readdirSync(brainDir, { withFileTypes: true })
+  const convDirs = readDir(brainDir)
     .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
     .map((d) => {
       const full = path.join(brainDir, d.name);
@@ -482,9 +528,9 @@ function buildInlineItems(args = {}) {
 const TOOLS = [
   {
     name: 'open_finder_browser',
-    title: 'Finder 浏览器',
+    title: '文件浏览器',
     description:
-      '打开 Finder 文件浏览器面板（侧边栏或全局视图），浏览当前工作区与反重力产出目录，双击任意文件即可弹出 macOS 访达并高亮定位该文件。',
+      `在侧边栏或全局视图浏览工作区与最近产出，双击文件可在${meta.fileManagerName}中定位。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -505,8 +551,8 @@ const TOOLS = [
       },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: 'Finder 浏览器' },
-          { type: 'global', title: 'Finder 浏览器' },
+          { type: 'aux_pane', title: '文件浏览器' },
+          { type: 'global', title: '文件浏览器' },
         ],
       },
     },
@@ -515,7 +561,7 @@ const TOOLS = [
     name: 'show_files_inline',
     title: '消息内嵌文件卡片',
     description:
-      '直接在对话消息列表内渲染可交互的文件列表卡片，用户在聊天中双击任意文件即可弹出 macOS 访达（open -R）并高亮选中该文件。',
+      `在消息内展示文件卡片，双击可在${meta.fileManagerName}中定位文件。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -543,7 +589,7 @@ const TOOLS = [
   {
     name: 'list_directory',
     title: '列出目录内容',
-    description: '列出指定目录下的文件与子文件夹，供 Finder 浏览器面板使用。',
+    description: '列出指定目录下的文件与子文件夹，供 文件浏览器面板使用。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -563,7 +609,7 @@ const TOOLS = [
   {
     name: 'get_recent_artifacts',
     title: '获取最近反重力产出',
-    description: '扫描 ~/.gemini/antigravity/brain 下的最近产出文件列表。',
+    description: '扫描 Antigravity 产出目录 brain 下的最近产出文件列表。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -579,14 +625,14 @@ const TOOLS = [
   },
   {
     name: 'reveal_in_finder',
-    title: '在访达中定位显示',
-    description: '调用 macOS `open -R` 打开访达（Finder）并高亮选中指定文件或目录。',
+    title: `在${meta.fileManagerName}中定位显示`,
+    description: `调用${meta.fileManagerName}（${meta.revealCommandHint}）定位文件或目录。`,
     inputSchema: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: '要在访达中定位显示的文件或目录绝对路径',
+          description: '要定位的文件或目录绝对路径',
         },
       },
       required: ['path'],
@@ -600,7 +646,7 @@ const TOOLS = [
   {
     name: 'open_in_system',
     title: '用系统默认程序打开',
-    description: '调用 macOS `open` 用默认应用程序打开文件或直接打开目录窗口。',
+    description: '用系统默认应用程序打开文件或直接打开目录窗口。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -642,10 +688,10 @@ async function handleToolCall(name, args = {}) {
       content: [
         {
           type: 'text',
-          text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}），双击任意文件即可在访达中定位显示。`,
+          text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}），双击任意文件即可在${meta.fileManagerName}中定位显示。`,
         },
       ],
-      structuredContent: inlineData,
+      structuredContent: { ...meta, ...inlineData },
     };
   }
 
@@ -668,10 +714,11 @@ async function handleToolCall(name, args = {}) {
       content: [
         {
           type: 'text',
-          text: `已打开 Finder 浏览器，当前目录：${listing.currentPath}（共 ${listing.totalCount} 项）。在面板中双击任意文件即可在访达中弹出并定位。`,
+          text: `已打开文件浏览器，当前目录：${listing.currentPath}（共 ${listing.totalCount} 项）。在面板中双击任意文件即可在${meta.fileManagerName}中定位。`,
         },
       ],
       structuredContent: {
+        ...meta,
         mode,
         listing,
         artifacts,
@@ -702,6 +749,7 @@ async function handleToolCall(name, args = {}) {
     return {
       content: [{ type: 'text', text: `${listing.currentPath} (${listing.totalCount})` }],
       structuredContent: {
+        ...meta,
         listing,
         roots: getQuickRoots(),
         prefs: {
@@ -721,6 +769,7 @@ async function handleToolCall(name, args = {}) {
     return {
       content: [{ type: 'text', text: `共找到 ${artifacts.items.length} 个最近产出文件。` }],
       structuredContent: {
+        ...meta,
         artifacts,
         roots: getQuickRoots(),
       },
@@ -735,15 +784,9 @@ async function handleToolCall(name, args = {}) {
         content: [{ type: 'text', text: `文件或目录不存在：${args.path || '(空路径)'}` }],
       };
     }
-    if (process.platform !== 'darwin') {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: `当前系统 (${process.platform}) 不是 macOS，无法调用访达 open -R。` }],
-      };
-    }
-    await execFileAsync('open', ['-R', targetPath]);
+    await revealInFileManager(targetPath, isDirectoryPath(targetPath));
     return {
-      content: [{ type: 'text', text: `已在访达中定位显示：${targetPath}` }],
+      content: [{ type: 'text', text: `已在${meta.fileManagerName}中定位显示：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'reveal' },
     };
   }
@@ -756,7 +799,7 @@ async function handleToolCall(name, args = {}) {
         content: [{ type: 'text', text: `文件或目录不存在：${args.path || '(空路径)'}` }],
       };
     }
-    await execFileAsync('open', [targetPath]);
+    await openInDefaultApp(targetPath, isDirectoryPath(targetPath));
     return {
       content: [{ type: 'text', text: `已用系统默认方式打开：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'open' },
@@ -772,18 +815,19 @@ async function handleToolCall(name, args = {}) {
     }
     if (args.pinPath) {
       const resolved = expandPath(args.pinPath);
-      if (isDirectoryPath(resolved) && !appState.pinnedPaths.includes(resolved)) {
+      if (isDirectoryPath(resolved) && !appState.pinnedPaths.some(p => pathKey(p) === pathKey(resolved))) {
         appState.pinnedPaths = [...appState.pinnedPaths, resolved];
       }
     }
     if (args.unpinPath) {
       const resolved = expandPath(args.unpinPath);
-      appState.pinnedPaths = appState.pinnedPaths.filter((p) => p !== resolved);
+      appState.pinnedPaths = appState.pinnedPaths.filter((p) => pathKey(p) !== pathKey(resolved));
     }
     saveState(appState);
     return {
       content: [{ type: 'text', text: '偏好已保存' }],
       structuredContent: {
+        ...meta,
         prefs: {
           showHidden: appState.showHidden,
           folderDoubleClick: appState.folderDoubleClick,
@@ -854,14 +898,14 @@ async function handleMessage(msg) {
         resources: [
           {
             uri: APP_URI,
-            name: 'Finder 浏览器界面',
-            description: 'Antigravity 侧边栏文件浏览器，双击文件调用 macOS 访达定位显示',
+            name: '文件浏览器界面',
+            description: `Antigravity 侧边栏文件浏览器，双击文件在${meta.fileManagerName}中定位`,
             mimeType: APP_MIME_TYPE,
           },
           {
             uri: INLINE_URI,
             name: '消息内嵌文件卡片',
-            description: '在对话消息流中直接展示文件列表，双击任意文件弹出 macOS 访达定位显示',
+            description: `在对话消息流中直接展示文件列表，双击任意文件在${meta.fileManagerName}中定位`,
             mimeType: APP_MIME_TYPE,
           },
         ],

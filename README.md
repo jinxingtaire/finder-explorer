@@ -1,105 +1,68 @@
-# Finder 浏览器 (`finder-explorer`)
+# 文件浏览器（finder-explorer 1.2.0）
 
-一个零外部依赖的 **Antigravity MCP App 插件**，让你可以在 Antigravity 的**聊天消息流**和**侧边栏**中直接双击文件，调用 macOS 访达（`open -R`）弹出并高亮定位到具体文件。
+在 Antigravity 消息卡片或侧边栏中双击文件，即可在 Windows 10/11 资源管理器或 macOS 访达中选中它。“打开”会使用系统默认程序打开文件。只想查看可执行文件的位置时，请使用“定位”。
 
----
+## 安装
 
-## 一、它解决了什么问题？
+需要支持 MCP Apps 的 Antigravity，以及宿主 PATH 可用的 Node.js（建议 18 或更高版本）。以下命令使用 Git。也可直接将本地插件复制到对应目录，确保 `plugin.json` 位于 `finder-explorer` 目录下。无需安装 npm 依赖或构建前端。
 
-在 macOS 上使用 Antigravity（反重力）时，常见 4 个文件定位痛点：
+### Windows PowerShell
 
-1. **聊天消息里的文件胶囊双击没用**：Antigravity 对话气泡里的 `file://` 胶囊由客户端原生渲染，双击只会触发选中复制（`Copy`）或应用内预览，无法直接弹出 macOS 访达，且插件接口不允许覆盖原生消息文本的点击事件。
-2. **产出目录（`.gemini`）默认隐藏**：Antigravity 的 Artifact / 对话产物默认存放在 `~/.gemini/antigravity/brain/<会话ID>/` 下，macOS 访达默认隐藏 `.` 开头的目录，手动找路径非常麻烦。
-3. **文件关联或中文路径不便**：`.md` 等文档双击常提示缺少默认应用，或者带中文/空格的路径在链接跳转时容易出错。
-4. **缺少一站式“看产出 + 定位文件”入口**：需要在终端和访达之间反复复制路径执行 `open -R`。
-
-**本插件的解法**：
-* 用 **MCP App 内嵌卡片（`show_files_inline`）** 把交互式文件列表直接放进对话消息流；
-* 用 **MCP App 侧边栏浏览器（`open_finder_browser`）** 提供工作区、近期项目与 `~/.gemini/antigravity/brain` 的统一浏览视图；
-* 在卡片/面板内**双击任意文件**，由后端 MCP Server 安全执行 `execFile("open", ["-R", targetPath])`，精准弹出访达并选中文件。
-
----
-
-## 二、卡片的工作原理
-
-整个卡片基于 **MCP（Model Context Protocol）+ MCP Apps（SEP-1865）** 协议运行，分为三层：
-
-```mermaid
-flowchart LR
-  Agent["Agent / 规则触发<br/>调用 show_files_inline"] -->|"stdio JSON-RPC"| Server["MCP Server<br/>(server/index.mjs)"]
-  Server -->|"1. 返回 structuredContent"| Host["Antigravity 宿主"]
-  Server -->|"2. resources/read<br/>ui://finder-explorer/inline.html"| Host
-  Host -->|"渲染隔离 iframe"| Card["消息内嵌卡片<br/>(dist/inline.html)"]
-  Card -->|"用户双击文件<br/>postMessage tools/call"| Host
-  Host -->|"转发 reveal_in_finder"| Server
-  Server -->|"execFile('open', ['-R', path])"| Finder["macOS 访达高亮选中"]
+```powershell
+node --version
+$plugins = Join-Path $HOME '.gemini\config\plugins'
+New-Item -ItemType Directory -Force -Path $plugins | Out-Null
+git clone https://github.com/jinxingtaire/finder-explorer.git (Join-Path $plugins 'finder-explorer')
 ```
 
-1. **后端服务层（`server/index.mjs`）**：
-   * 纯 Node.js 实现的零依赖 stdio MCP Server，同时声明 `tools` 与 `resources` 能力。
-   * 提供 `show_files_inline`（内嵌卡片，无 `aux_pane` entrypoint，因此直接渲染在消息流中）和 `open_finder_browser`（带 `aux_pane` 与 `global` entrypoint，可在侧边栏/全局打开）。
-   * 后端使用 `child_process.execFile('open', ['-R', resolvedPath])`（非 shell 字符串拼接），天然免疫中文路径、空格和特殊字符问题。
-2. **前端 UI 层（`dist/inline.html` / `dist/app.html`）**：
-   * 满足 MCP App 的默认 CSP 要求，打包为**单文件自包含 HTML**（MIME 为 `text/html;profile=mcp-app`）。
-   * 在独立隔离 iframe 中通过 `window.parent.postMessage` 完成 `ui/initialize` → `ui/notifications/initialized` 握手，接收 `ui/notifications/tool-result` 渲染文件列表，并通过 `ui/notifications/size-changed` 自动撑开卡片高度。
-   * 监听行元素的 `dblclick` 事件（以及右侧 `访达` 按钮），通过 `tools/call` 调用同一 MCP Server 上的 `reveal_in_finder`。
+Windows 使用系统自带的资源管理器和 Windows PowerShell。无需 Bash 或 WSL。
 
----
+### macOS
 
-## 三、它是如何自动生效的？
-
-1. **插件自动发现**：
-   Antigravity 会自动扫描 `~/.gemini/config/plugins/<name>/` 下的 `plugin.json` 与 `mcp_config.json`，无需额外注册命令即可启动 `finder-explorer_finder` MCP 服务。
-2. **规则驱动自动出卡（`Always On`）**：
-   * **全局插件规则**：[rules/AGENTS.md](rules/AGENTS.md) 随插件启用自动生效；
-   * **项目级规则模板**：[examples/.agents/rules/finder-inline-card.md](examples/.agents/rules/finder-inline-card.md) 可放入任意项目的 `.agents/rules/`（`trigger: always_on`），即使新开干净上下文窗口，Agent 也会在产出交付物后自动调用 `show_files_inline`。
-3. **跨会话持久化**：
-   通过 `${PLUGIN_DATA}` 参数将用户的收藏目录、隐藏文件开关与双击文件夹偏好保存到 `state.json`。
-
----
-
-## 四、目录结构
-
-```text
-finder-explorer/
-├── plugin.json                         # 插件清单（名称、描述、图标、推荐提示词）
-├── mcp_config.json                     # MCP 服务注册配置（引用 ${PLUGIN_ROOT} 与 ${PLUGIN_DATA}）
-├── bin/finder-server                   # 启动脚本（注入 Homebrew/local PATH）
-├── server/index.mjs                    # 零依赖 Node.js MCP Server（tools + resources）
-├── dist/
-│   ├── inline.html                     # 消息流内嵌文件卡片（单文件自包含）
-│   └── app.html                        # 侧边栏/全局文件浏览器（单文件自包含）
-├── rules/AGENTS.md                     # 插件内置全局规则：产出后自动展示卡片
-├── assets/logo.svg                     # 插件图标
-└── examples/.agents/rules/
-    └── finder-inline-card.md           # 可复用的工作区 .agents 规则模板
-```
-
----
-
-## 五、安装与使用
-
-### 前置要求
-* macOS（依赖系统自带 `open -R` 唤起访达）
-* Node.js（建议 v18+）
-
-### 一键安装
-
-直接将仓库克隆到 Antigravity 的全局插件目录：
-
-```bash
+```sh
+node --version
+mkdir -p ~/.gemini/config/plugins
 git clone https://github.com/jinxingtaire/finder-explorer.git ~/.gemini/config/plugins/finder-explorer
-chmod +x ~/.gemini/config/plugins/finder-explorer/bin/finder-server
 ```
 
-安装完成后，Antigravity 会自动发现并加载 `finder-explorer`（也可在插件管理页启用/停用，或在工作区 `.agents/rules/` 中复制 `examples/.agents/rules/finder-inline-card.md`）。
+在 Antigravity 插件管理页确认“文件浏览器”已启用。若未出现，请重启宿主并确认它能找到 `node`。[插件规则](rules/AGENTS.md) 指引 Agent 在交付文件后展示卡片。如需项目级规则，可将[规则模板](examples/.agents/rules/finder-inline-card.md) 复制到项目的 `.agents/rules/`。
 
-### 使用方式
-* **消息流内嵌卡片**：正常让 Antigravity 生成文档、脚本、报告或产物，回复末尾会自动附上文件卡片，**双击任意文件**即可弹出访达定位；也可以直接让它“用卡片展示当前目录文件”。
-* **侧边栏文件浏览器**：在右侧辅助栏点击 `+` → **Finder 浏览器**（或左侧边栏 **Finder 浏览器**），可切换 **目录浏览** 与 **最近产出**（自动扫描 `~/.gemini/antigravity/brain`），支持路径直达（`Cmd/Ctrl + L`）、收藏目录与关键字过滤。
+## 使用
 
----
+- 发送“用卡片展示刚生成的文件”，或在侧边栏选择“文件浏览器”。卡片顶部的“打开所在目录”会打开列表首项的父目录。
+- 在“目录浏览”中按 Windows 的 `Ctrl+L` 或 macOS 的 `Cmd+L` 输入路径。支持带引号的路径、`~` 和 `file://` 地址。Windows 还可输入 `C:`、`"C:\工作 文件"` 或 `file://server/share/目录`。
+- 快捷目录包括可用工作区、scratch、收藏和常用文件夹。Windows 还列出可访问的 C 到 Z 盘。桌面和文档目录缺失时会查找主目录下的 OneDrive。
+- “最近产出”默认扫描 Windows 的 `%USERPROFILE%\.gemini\antigravity\brain` 或 macOS 的 `~/.gemini/antigravity/brain`。设置 `ANTIGRAVITY_APP_DATA_DIR` 可指定 brain 和 scratch 的父目录。
+- 设置中可显示隐藏项、修改双击文件夹的行为。偏好、收藏与上次浏览路径保存在 `${PLUGIN_DATA}/state.json`。
 
-## 六、License
+## 工作原理
 
-[MIT](LICENSE)
+`mcp_config.json` 直接以 Node.js 启动 `server/index.mjs`，通过标准输入输出传输 JSON-RPC。服务名为 `finder-explorer_finder`。保留的 `bin/finder-server` 供旧配置使用。
+
+| 工具 | 作用 |
+| --- | --- |
+| `show_files_inline` | 消息卡片，使用 `ui://finder-explorer/inline.html` |
+| `open_finder_browser` | 侧边栏和全局视图，使用 `ui://finder-explorer/app.html` |
+| `list_directory`、`get_recent_artifacts` | 列出目录、搜索最近产出 |
+| `update_browser_prefs` | 保存偏好 |
+| `reveal_in_finder`、`open_in_system` | 定位目标、用默认程序打开 |
+
+两个界面均为自包含 HTML。宿主通过 `resources/read` 加载页面，在隔离 iframe 内通过 `postMessage` 交换工具结果和操作请求。页面使用宿主主题变量，根据服务端返回的平台信息选择提示文字和路径规则。
+
+`server/system.mjs` 负责调用系统程序。
+
+- Windows 使用 `explorer.exe /select,` 定位，盘符根目录直接打开。资源管理器可能把请求转交给已有进程，因此只检查启动结果。路径含逗号时由 PowerShell 调用 Shell32 的 `SHParseDisplayName` 和 `SHOpenFolderAndSelectItems`。默认打开文件使用 `Start-Process`。两种 PowerShell 调用都通过环境变量传递路径，避免将文件名拼入脚本。
+- macOS 使用 `open -R` 定位，使用 `open` 打开。
+- Linux 使用 `xdg-open`，定位文件时打开父目录。
+
+## 本地验证
+
+在仓库根目录运行以下命令。验证脚本使用临时目录，检查 MCP 往返、两份页面的脚本和系统命令参数，不启动图形程序。
+
+```sh
+node --check server/index.mjs
+node --check server/system.mjs
+node tests/verify-windows.mjs
+```
+
+[MIT 许可证](LICENSE)
